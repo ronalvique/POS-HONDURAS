@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS products (
+ id BIGSERIAL PRIMARY KEY,
+ sku TEXT UNIQUE NOT NULL,
+ name TEXT NOT NULL,
+ price NUMERIC(12,2) NOT NULL CHECK(price >= 0),
+ stock NUMERIC(12,3) NOT NULL DEFAULT 0
+);
+INSERT INTO products(sku,name,price,stock) VALUES
+ ('1001','Arroz 1 lb',18.50,100),('1002','Aceite 900 ml',55.00,45),('1003','Martillo',185.00,12)
+ON CONFLICT(sku) DO NOTHING;
+CREATE TABLE IF NOT EXISTS sales (
+ id BIGSERIAL PRIMARY KEY,
+ total NUMERIC(12,2) NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sale_items (
+ sale_id BIGINT NOT NULL REFERENCES sales(id),
+ product_id BIGINT NOT NULL REFERENCES products(id),
+ quantity NUMERIC(12,3) NOT NULL CHECK(quantity > 0),
+ unit_price NUMERIC(12,2) NOT NULL
+);

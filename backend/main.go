@@ -26,6 +26,7 @@ func main() {
  securityRoutes(mux,db)
  adminRoutes(mux,db)
  orgRoutes(mux,db)
+ catalogRoutes(mux,db,hub)
  mux.HandleFunc("GET /api/health",func(w http.ResponseWriter,r *http.Request){respond(w,200,map[string]string{"status":"ok"})})
  operationalRoutes(mux,db,hub)
  log.Println("POS API listening on :8081");log.Fatal(http.ListenAndServe(":8081",mux))

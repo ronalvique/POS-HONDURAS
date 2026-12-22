@@ -27,6 +27,7 @@ func bootstrap(ctx context.Context,db *pgxpool.Pool) error {
  for _,statement:=range strings.Split(string(schema),";"){statement=strings.TrimSpace(statement);if statement==""{continue};if _,err=db.Exec(ctx,statement);err!=nil{return err}}
  orgSchema,err:=os.ReadFile("/app/organization.sql");if err!=nil{return err};for _,statement:=range strings.Split(string(orgSchema),";"){statement=strings.TrimSpace(statement);if statement==""{continue};if _,err=db.Exec(ctx,statement);err!=nil{return err}}
  opsSchema,err:=os.ReadFile("/app/operations.sql");if err!=nil{return err};for _,statement:=range strings.Split(string(opsSchema),";"){statement=strings.TrimSpace(statement);if statement==""{continue};if _,err=db.Exec(ctx,statement);err!=nil{return err}}
+    catalogSchema,err:=os.ReadFile("/app/catalog.sql");if err!=nil{return err};for _,statement:=range strings.Split(string(catalogSchema),";"){statement=strings.TrimSpace(statement);if statement==""{continue};if _,err=db.Exec(ctx,statement);err!=nil{return err}}
  var count int; if err=db.QueryRow(ctx,"SELECT count(*) FROM users").Scan(&count);err!=nil{return err}
  if count>0{return nil}
  username:=strings.TrimSpace(os.Getenv("ADMIN_USER")); password:=os.Getenv("ADMIN_PASSWORD")

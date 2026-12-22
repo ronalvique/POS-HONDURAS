@@ -92,7 +92,17 @@ La API protege todas las rutas `/api/admin/*` con el permiso `users.manage`. Los
 - **No apto para facturación real ni producción.** Sin CAI, ISV, medios de pago, notas de crédito, comprobantes ni integración SAR.
 - Los importes del API siguen usando `float64` para cálculos, pendiente de reemplazar por decimales exactos.
 - El stock global de v0.4 permanece en `products.stock` como dato histórico, pero v0.5 utiliza `branch_stock` para ventas. No migres stock automáticamente sin conciliación.
-- Los ajustes manuales reemplazan cantidades; todavía no hay movimientos de inventario ni transferencias entre bodegas.
+- Los ajustes manuales reemplazan cantidades; no generan historial de movimiento. Las transferencias sí registran entradas y salidas.
 - Las ventas antiguas permanecen sin referencia a sucursal/caja. No se reasignan de manera arbitraria.
 - El cierre registra monto contado, pero no valida cobros ni arqueo; es un turno básico de prueba.
 - Requiere pruebas funcionales y de concurrencia en Docker antes de utilizarlo con datos reales.
+
+## v0.6: catálogo e inventario por sucursal
+- Nuevo menú **Inventario** para crear y editar productos, asignarlos a sucursales, activar o desactivar su disponibilidad y ajustar existencias.
+- Cada producto tiene precio de compra, mayoreo y normal; el impuesto es opcional.
+- Las existencias son independientes por sucursal. Las transferencias descuentan el origen, suman el destino y registran ambos movimientos en una sola transacción.
+- Los datos y precios del producto son compartidos por el catálogo; la asignación y las existencias son por sucursal.
+- El rol `INVENTARIO` recibe los permisos del módulo. Debe tener sucursales asignadas para poder gestionarlas.
+- En la primera aplicación de la migración, los productos existentes se habilitan para las sucursales existentes; las cantidades no se copian ni se alteran.
+
+Actualizar con `docker compose up -d --build`, conservando `.env` y el volumen de PostgreSQL. Haz un respaldo antes de actualizar.

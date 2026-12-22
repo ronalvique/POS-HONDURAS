@@ -9,5 +9,6 @@ COPY --from=build /pos /pos
 COPY --from=build /app/security.sql /app/security.sql
 COPY --from=build /app/organization.sql /app/organization.sql
 COPY --from=build /app/operations.sql /app/operations.sql
+COPY --from=build /app/catalog.sql /app/catalog.sql
 EXPOSE 8081
 CMD ["/pos"]

@@ -1,12 +1,16 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {ShoppingCart,Package,Search,Plus,Minus,Trash2,Wifi,RefreshCw} from 'lucide-react';
+import type {FormEvent} from 'react';
+import {ShoppingCart,Search,Plus,Minus,Trash2,Wifi,RefreshCw} from 'lucide-react';
 import './pos.css';
 
-type Product={id:number;sku:string;name:string;price:number;stock:number};
+type Product={id:number;sku:string;name:string;unit:string;price:number;stock:number};
 type CartLine=Product&{quantity:number};
-type ProductPage={items:Product[];hasMore:boolean};
+type ProductPage={items:Product[];hasMore:boolean;stockTracking:boolean};
 type Location={companyId:number;companyName:string;branchId:number;branchName:string;registerId:number;registerName:string};
-type Shift={open:boolean;id?:number;openingAmount?:number};
+type Shift={open:boolean;id?:number};
+type Customer={id:number;type:'NATURAL'|'LEGAL';name:string;identityNumber:string;taxId:string;commercialName:string;contactName:string;phone:string;email:string;address:string;active:boolean};
+type CustomerMode='saved'|'temporary'|'none';
+const emptyCustomer:Omit<Customer,'id'>={type:'NATURAL',name:'',identityNumber:'',taxId:'',commercialName:'',contactName:'',phone:'',email:'',address:'',active:true};
 
 async function api<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
  const response=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal});
@@ -18,13 +22,16 @@ async function api<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal
 export default function PointOfSale({permissions}:{permissions:string[]}){
  const[locations,setLocations]=useState<Location[]>([]),[selected,setSelected]=useState('');
  const[products,setProducts]=useState<Product[]>([]),[cartProducts,setCartProducts]=useState<Record<number,Product>>({});
+ const[stockTracking,setStockTracking]=useState(true);
+ const[requireCustomer,setRequireCustomer]=useState(false),[customerMode,setCustomerMode]=useState<CustomerMode>('none'),[customerSearch,setCustomerSearch]=useState(''),[customerResults,setCustomerResults]=useState<Customer[]>([]),[selectedCustomer,setSelectedCustomer]=useState<Customer|null>(null),[customerDialog,setCustomerDialog]=useState(false),[customerSaving,setCustomerSaving]=useState(false),[customerForm,setCustomerForm]=useState({...emptyCustomer});
  const[shift,setShift]=useState<Shift>({open:false}),[cart,setCart]=useState<Record<number,number>>({});
- const[query,setQuery]=useState(''),[amount,setAmount]=useState('0'),[online,setOnline]=useState(false);
+ const[query,setQuery]=useState(''),[paymentMethod,setPaymentMethod]=useState<'CASH'|'CARD'|'MIXED'>('CASH'),[cashAmount,setCashAmount]=useState(''),[cashTendered,setCashTendered]=useState(''),[cardReference,setCardReference]=useState(''),[online,setOnline]=useState(false);
  const[busy,setBusy]=useState(false),[searching,setSearching]=useState(false),[loadingMore,setLoadingMore]=useState(false);
  const[hasMore,setHasMore]=useState(false),[searchVersion,setSearchVersion]=useState(0);
  const[message,setMessage]=useState(''),[error,setError]=useState('');
  const searchController=useRef<AbortController|null>(null);
  const location=locations.find(item=>String(item.registerId)===selected);
+ const canManageCustomers=permissions.includes('customers.manage');
 
  const refresh=async(loc:Location)=>{
   try{const currentShift=await api<Shift>(`pos/shifts?branchId=${loc.branchId}&registerId=${loc.registerId}`);setShift(currentShift);setError('')}
@@ -33,6 +40,7 @@ export default function PointOfSale({permissions}:{permissions:string[]}){
  const refreshAll=async(loc:Location)=>{await refresh(loc);setSearchVersion(version=>version+1)};
 
  useEffect(()=>{api<Location[]>('pos/locations').then(list=>{setLocations(list);if(list.length)setSelected(String(list[0].registerId))}).catch(e=>setError(String(e)))},[]);
+ useEffect(()=>{if(permissions.includes('sales.create'))api<{requireCustomer:boolean}>('pos/settings').then(settings=>setRequireCustomer(settings.requireCustomer)).catch(e=>setError(String(e)))},[permissions]);
  useEffect(()=>{
   if(!location)return;
   setCart({});setCartProducts({});setProducts([]);setQuery('');setShift({open:false});
@@ -53,7 +61,7 @@ export default function PointOfSale({permissions}:{permissions:string[]}){
   const timer=window.setTimeout(async()=>{
    try{
     const result=await api<ProductPage>(`products?branchId=${location.branchId}&q=${encodeURIComponent(term)}`,'GET',undefined,controller.signal);
-    setProducts(result.items);setHasMore(result.hasMore);
+    setProducts(result.items);setHasMore(result.hasMore);setStockTracking(result.stockTracking);
     setCartProducts(current=>({...current,...Object.fromEntries(result.items.map(product=>[product.id,product]))}));
    }catch(e){if(!(e instanceof DOMException&&e.name==='AbortError'))setError(String(e))}
    finally{if(!controller.signal.aborted)setSearching(false)}
@@ -61,31 +69,50 @@ export default function PointOfSale({permissions}:{permissions:string[]}){
   return()=>{window.clearTimeout(timer);controller.abort()};
  },[selected,location?.branchId,query,searchVersion]);
 
+ useEffect(()=>{
+  const term=customerSearch.trim();
+  if(!canManageCustomers||customerMode!=='saved'||term.length<2){setCustomerResults([]);return}
+  const controller=new AbortController();
+  const timer=window.setTimeout(async()=>{try{setCustomerResults(await api<Customer[]>(`customers?q=${encodeURIComponent(term)}`,'GET',undefined,controller.signal))}catch(e){if(!(e instanceof DOMException&&e.name==='AbortError'))setError(String(e))}},200);
+  return()=>{window.clearTimeout(timer);controller.abort()};
+ },[customerSearch,customerMode,canManageCustomers]);
+
  const items=useMemo(()=>Object.entries(cart).flatMap(([id,quantity])=>{
   const product=cartProducts[Number(id)];
   return product&&quantity>0?[{...product,quantity}]:[];
  }),[cart,cartProducts]);
  const total=useMemo(()=>items.reduce((sum,item)=>sum+item.price*item.quantity,0),[items]);
+ const cashApplied=paymentMethod==='CASH'?total:paymentMethod==='MIXED'?Number(cashAmount)||0:0;
+ const cashReceived=Number(cashTendered)||0;
+ const cashChange=Math.max(0,cashReceived-cashApplied);
  const add=(id:number,delta=1)=>{
   const product=products.find(item=>item.id===id)||cartProducts[id];
   if(!product)return;
   setCartProducts(current=>({...current,[id]:product}));
-  setCart(current=>({...current,[id]:Math.max(0,Math.min(product.stock,(current[id]||0)+delta))}));
+  setCart(current=>({...current,[id]:Math.max(0,Math.min(stockTracking?product.stock:10000,(current[id]||0)+delta))}));
  };
  const run=async(fn:()=>Promise<unknown>,success:string)=>{
   setBusy(true);setError('');setMessage('');
   try{await fn();if(success)setMessage(success);if(location)await refreshAll(location)}catch(e){setError(String(e))}finally{setBusy(false)}
  };
- const shiftAction=(action:'open'|'close')=>{
-  if(!location)return;
-  const value=Number(amount);if(!Number.isFinite(value)||value<0){setError('Importe inválido');return}
-  void run(()=>api('pos/shifts/'+action,'POST',{branchId:location.branchId,registerId:location.registerId,amount:value}),action==='open'?'Caja abierta':'Caja cerrada');
+ const chooseCustomerMode=(mode:CustomerMode)=>{setCustomerMode(mode);setSelectedCustomer(null);setCustomerSearch('');setCustomerResults([])};
+ const saveQuickCustomer=async(event:FormEvent<HTMLFormElement>)=>{
+  event.preventDefault();setCustomerSaving(true);setError('');
+  try{const result=await api<{id:number}>('customers','POST',customerForm);const saved={...customerForm,id:result.id};setSelectedCustomer(saved);setCustomerSearch(saved.name);setCustomerMode('saved');setCustomerDialog(false);setCustomerForm({...emptyCustomer})}
+  catch(problem){setError(String(problem))}finally{setCustomerSaving(false)}
  };
  const sale=()=>{
   if(!location||!items.length)return;
+  const temporaryCustomerName=customerMode==='temporary'?customerSearch.trim():'';
+  if(requireCustomer&&!selectedCustomer&&temporaryCustomerName===''){setError('Selecciona un cliente o escribe un nombre temporal para continuar');return}
+    const cash=cashApplied;
+    const card=total-cash;
+    if(paymentMethod!=='CARD'&&(!Number.isFinite(cashReceived)||cashReceived<cash)){setError('El efectivo recibido debe cubrir el monto aplicado');return}
+    if(paymentMethod==='MIXED'&&(!Number.isFinite(cash)||cash<=0||cash>=total)){setError('En pago mixto, el efectivo debe ser mayor que cero y menor que el total');return}
   void run(async()=>{
-   const result=await api<{id:number;total:number}>('sales','POST',{branchId:location.branchId,registerId:location.registerId,items:items.map(item=>({productId:item.id,quantity:item.quantity}))});
-   setCart({});setCartProducts({});setMessage(`Venta #${result.id} registrada: L ${Number(result.total).toFixed(2)}. No es factura fiscal.`);
+     const payments=paymentMethod==='MIXED'?[{method:'CASH',amount:cash,tenderedAmount:cashReceived},{method:'CARD',amount:card,receiptReference:cardReference.trim()}]:[{method:paymentMethod,amount:total,tenderedAmount:paymentMethod==='CASH'?cashReceived:0,receiptReference:paymentMethod==='CARD'?cardReference.trim():''}];
+    const result=await api<{id:number;total:number}>('sales','POST',{branchId:location.branchId,registerId:location.registerId,customerId:customerMode==='saved'?selectedCustomer?.id:null,temporaryCustomerName,items:items.map(item=>({productId:item.id,quantity:item.quantity})),payments});
+    setCart({});setCartProducts({});setCardReference('');setCashAmount('');setCashTendered('');setSelectedCustomer(null);setCustomerSearch('');setCustomerMode('none');setMessage(`Venta #${result.id} registrada: L ${Number(result.total).toFixed(2)}. No es factura fiscal.`);
   },'');
  };
  const loadMore=async()=>{
@@ -94,7 +121,7 @@ export default function PointOfSale({permissions}:{permissions:string[]}){
   setLoadingMore(true);setError('');
   try{
    const result=await api<ProductPage>(`products?branchId=${location.branchId}&q=${encodeURIComponent(term)}&offset=${products.length}`,'GET',undefined,controller.signal);
-   if(!controller.signal.aborted){setProducts(current=>[...current,...result.items]);setHasMore(result.hasMore);setCartProducts(current=>({...current,...Object.fromEntries(result.items.map(product=>[product.id,product]))}))}
+  if(!controller.signal.aborted){setProducts(current=>[...current,...result.items]);setHasMore(result.hasMore);setStockTracking(result.stockTracking);setCartProducts(current=>({...current,...Object.fromEntries(result.items.map(product=>[product.id,product]))}))}
   }catch(e){if(!(e instanceof DOMException&&e.name==='AbortError'))setError(String(e))}
   finally{if(!controller.signal.aborted)setLoadingMore(false)}
  };
@@ -108,22 +135,29 @@ export default function PointOfSale({permissions}:{permissions:string[]}){
   </div>
   {error&&<div className="pos-error" role="alert">{error}</div>}{message&&<div className="pos-success" role="status">{message}</div>}
   {!location?<div className="pos-empty">No tienes cajas autorizadas. Solicita al administrador que cree una caja y te asigne su sucursal.</div>:<>
-   <div className="pos-shift"><div><b>{shift.open?'● Caja abierta':'○ Caja cerrada'}</b><small>{shift.open?'Turno #'+shift.id+' · Fondo inicial L '+shift.openingAmount?.toFixed(2):'Debes abrir caja antes de registrar ventas'}</small></div>
-    {permissions.includes('shifts.manage')&&<div className="pos-shift-actions"><label>{shift.open?'Efectivo contado al cierre':'Fondo inicial'}<input type="number" min="0" step="0.01" value={amount} onChange={event=>setAmount(event.target.value)}/></label><button type="button" disabled={busy} onClick={()=>shiftAction(shift.open?'close':'open')}>{shift.open?'Cerrar caja':'Abrir caja'}</button></div>}
-   </div>
+    <div className="pos-shift"><div><b>{shift.open?'● Caja abierta':'○ Caja cerrada'}</b><small>{shift.open?'Turno #'+shift.id:'Abre un turno desde el apartado Cajas para registrar ventas'}</small></div></div>
    <div className="pos-columns">
     <section className="pos-panel">
      <div className="pos-heading"><h2>Productos</h2></div>
      <label className="pos-search"><Search size={18}/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Buscar nombre o código" aria-label="Buscar productos por nombre o código"/></label>
      {searchTerm.length<2?<div className="pos-search-hint" aria-live="polite">Escribe al menos 2 caracteres para buscar productos.</div>:searching?<div className="pos-search-hint" role="status">Buscando productos...</div>:products.length===0?<div className="pos-search-hint" role="status">No se encontraron productos para “{searchTerm}”.</div>:<>
-      <div className="pos-products">{products.map(product=><button type="button" key={product.id} disabled={product.stock<=0||!shift.open} onClick={()=>add(product.id)}><div className="pos-icon"><Package size={24}/></div><small>{product.sku}</small><b>{product.name}</b><strong>L {product.price.toFixed(2)}</strong><span>{product.stock} disponibles</span><Plus className="pos-plus" size={18}/></button>)}</div>
+      <div className="pos-products">{products.map(product=><button type="button" key={product.id} disabled={stockTracking&&product.stock<=0||!shift.open} onClick={()=>add(product.id)}><small>{product.sku}</small><b>{product.name}</b><span>{product.unit||'Sin unidad'}</span><strong>L {product.price.toFixed(2)}</strong><span>{stockTracking?`${product.stock} disponibles`:'Existencias sin control'}</span><Plus className="pos-plus" size={18}/></button>)}</div>
       {hasMore&&<button className="pos-load-more" type="button" disabled={loadingMore} onClick={()=>void loadMore()}>{loadingMore?'Cargando...':'Cargar más resultados'}</button>}
      </>}
     </section>
     <section className="pos-panel pos-cart"><h2><ShoppingCart size={19}/> Venta actual</h2><div className="pos-cart-items">
      {items.length===0?<div className="pos-empty">Busca y selecciona productos para comenzar</div>:items.map(item=><div key={item.id}><span><b>{item.name}</b><small>L {item.price.toFixed(2)} c/u</small></span><div><button type="button" aria-label={'Quitar una unidad de '+item.name} onClick={()=>add(item.id,-1)}><Minus size={13}/></button>{item.quantity}<button type="button" aria-label={'Agregar una unidad de '+item.name} onClick={()=>add(item.id,1)}><Plus size={13}/></button><button type="button" aria-label={'Quitar '+item.name+' del carrito'} onClick={()=>setCart(current=>({...current,[item.id]:0}))}><Trash2 size={13}/></button></div></div>)}
-    </div><div className="pos-pay"><div>Total <strong>L {total.toFixed(2)}</strong></div><button type="button" disabled={!items.length||!shift.open||busy||!permissions.includes('sales.create')} onClick={sale}>{busy?'Procesando...':'Registrar venta'}</button><small>Prototipo sin CAI, ISV ni cobro real.</small></div></section>
+    </div><div className="pos-pay"><div>Total <strong>L {total.toFixed(2)}</strong></div><fieldset className="pos-customer"><legend>Cliente {requireCustomer?'(obligatorio)':'(opcional)'}</legend><div className="pos-customer-modes" role="group" aria-label="Modo de cliente">{canManageCustomers&&<button type="button" className={customerMode==='saved'?'selected':''} onClick={()=>chooseCustomerMode('saved')}>Guardado</button>}<button type="button" className={customerMode==='temporary'?'selected':''} onClick={()=>chooseCustomerMode('temporary')}>Temporal</button>{!requireCustomer&&<button type="button" className={customerMode==='none'?'selected':''} onClick={()=>chooseCustomerMode('none')}>Sin cliente</button>}</div>
+     {customerMode==='saved'&&canManageCustomers&&<div className="pos-customer-picker"><label>Buscar cliente<input value={customerSearch} onChange={event=>{setSelectedCustomer(null);setCustomerSearch(event.target.value)}} placeholder="Nombre, DNI o RTN"/></label>{selectedCustomer&&<small className="pos-customer-selected">Seleccionado: {selectedCustomer.name}</small>}{!selectedCustomer&&customerSearch.trim().length>=2&&<div className="pos-customer-results">{customerResults.map(customer=><button type="button" key={customer.id} onClick={()=>{setSelectedCustomer(customer);setCustomerSearch(customer.name);setCustomerResults([])}}><b>{customer.name}</b><small>{customer.type==='NATURAL'?'Persona natural':'Persona jurídica'} · {customer.identityNumber||customer.taxId||customer.phone||'Sin identificación'}</small></button>)}{!customerResults.length&&<small>No se encontraron clientes.</small>}</div>}<button type="button" className="pos-customer-add" onClick={()=>{setCustomerForm({...emptyCustomer});setCustomerDialog(true)}}><Plus size={14}/> Registrar cliente</button></div>}
+     {customerMode==='temporary'&&<label>Nombre para esta venta<input maxLength={160} value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Se guarda solo con la venta"/><small>No se agrega al catálogo de clientes.</small></label>}
+     {customerMode==='none'&&!requireCustomer&&<small>La venta se registrará sin cliente.</small>}
+    </fieldset><fieldset className="pos-payment"><legend>Forma de pago</legend><div role="group" aria-label="Forma de pago">{(['CASH','CARD','MIXED'] as const).map(method=><button type="button" key={method} className={paymentMethod===method?'selected':''} onClick={()=>setPaymentMethod(method)}>{method==='CASH'?'Efectivo':method==='CARD'?'Tarjeta':'Mixto'}</button>)}</div>
+    {paymentMethod==='MIXED'&&<label>Efectivo aplicado<input type="number" min="0.01" max={total.toFixed(2)} step="0.01" value={cashAmount} onChange={event=>setCashAmount(event.target.value)} placeholder="L 0.00"/><small>Tarjeta: L {Math.max(0,total-(Number(cashAmount)||0)).toFixed(2)}</small></label>}
+    {paymentMethod!=='CARD'&&<label>Dinero recibido<input type="number" min={cashApplied.toFixed(2)} step="0.01" value={cashTendered} onChange={event=>setCashTendered(event.target.value)} placeholder="L 0.00"/><small>{cashReceived<cashApplied?'Falta efectivo por recibir: ': 'Cambio: '}L {cashReceived<cashApplied?(cashApplied-cashReceived).toFixed(2):cashChange.toFixed(2)}</small></label>}
+     {(paymentMethod==='CARD'||paymentMethod==='MIXED')&&<label>Referencia del voucher físico<input maxLength={80} value={cardReference} onChange={event=>setCardReference(event.target.value)} placeholder="Autorización o número de recibo"/></label>}
+    </fieldset><button type="button" disabled={!items.length||!shift.open||busy||!permissions.includes('sales.create')||requireCustomer&&!selectedCustomer&&!(customerMode==='temporary'&&customerSearch.trim())||paymentMethod!=='CARD'&&cashReceived<cashApplied||paymentMethod==='MIXED'&&(!cashAmount||Number(cashAmount)<=0||Number(cashAmount)>=total)} onClick={sale}>{busy?'Procesando...':'Registrar venta'}</button><small>Conserve el voucher físico del POS; no se almacenan datos de tarjeta.</small></div></section>
    </div>
   </>}
+  {customerDialog&&<div className="pos-customer-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget&&!customerSaving)setCustomerDialog(false)}}><section className="pos-customer-dialog" role="dialog" aria-modal="true" aria-labelledby="pos-customer-title"><div><h2 id="pos-customer-title">Registrar cliente</h2><button type="button" aria-label="Cerrar" disabled={customerSaving} onClick={()=>setCustomerDialog(false)}>×</button></div>{error&&<p className="pos-error" role="alert">{error}</p>}<form onSubmit={saveQuickCustomer}><label>Tipo de cliente<select value={customerForm.type} onChange={event=>setCustomerForm(current=>({...current,type:event.target.value as Customer['type'],identityNumber:event.target.value==='LEGAL'?'':current.identityNumber,commercialName:event.target.value==='NATURAL'?'':current.commercialName,contactName:event.target.value==='NATURAL'?'':current.contactName}))}><option value="NATURAL">Persona natural</option><option value="LEGAL">Persona jurídica</option></select></label><label>{customerForm.type==='NATURAL'?'Nombre completo':'Nombre o razón social'}<input required maxLength={160} value={customerForm.name} onChange={event=>setCustomerForm(current=>({...current,name:event.target.value}))}/></label>{customerForm.type==='NATURAL'?<label>DNI<input maxLength={30} value={customerForm.identityNumber} onChange={event=>setCustomerForm(current=>({...current,identityNumber:event.target.value}))}/></label>:<><label>RTN<input maxLength={30} value={customerForm.taxId} onChange={event=>setCustomerForm(current=>({...current,taxId:event.target.value}))}/></label><label>Nombre comercial<input maxLength={160} value={customerForm.commercialName} onChange={event=>setCustomerForm(current=>({...current,commercialName:event.target.value}))}/></label><label>Persona de contacto<input maxLength={160} value={customerForm.contactName} onChange={event=>setCustomerForm(current=>({...current,contactName:event.target.value}))}/></label></>}<label>Teléfono<input maxLength={30} value={customerForm.phone} onChange={event=>setCustomerForm(current=>({...current,phone:event.target.value}))}/></label><label>Correo<input type="email" maxLength={254} value={customerForm.email} onChange={event=>setCustomerForm(current=>({...current,email:event.target.value}))}/></label><div><button type="submit" disabled={customerSaving}>{customerSaving?'Guardando...':'Guardar y seleccionar'}</button><button type="button" disabled={customerSaving} onClick={()=>setCustomerDialog(false)}>Cancelar</button></div></form></section></div>}
  </div>;
 }

@@ -100,6 +100,7 @@ La API protege todas las rutas `/api/admin/*` con el permiso `users.manage`. Los
 ## v0.6: catálogo e inventario por sucursal
 - Nuevo menú **Inventario** para crear y editar productos, asignarlos a sucursales, activar o desactivar su disponibilidad y ajustar existencias.
 - Cada producto tiene precio de compra, mayoreo y normal; el impuesto es opcional.
+- En **Administración > Unidades de producto** se pueden crear, editar y activar unidades como Unidad, Caja, Fardo o Paquete; la unidad se selecciona al crear o editar un producto. La categoría se conserva como dato histórico, pero ya no se muestra en el formulario ni en el inventario.
 - Las existencias son independientes por sucursal. Las transferencias descuentan el origen, suman el destino y registran ambos movimientos en una sola transacción.
 - Los datos y precios del producto son compartidos por el catálogo; la asignación y las existencias son por sucursal.
 - El rol `INVENTARIO` recibe los permisos del módulo. Debe tener sucursales asignadas para poder gestionarlas.

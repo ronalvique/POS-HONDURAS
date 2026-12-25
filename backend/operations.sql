@@ -13,8 +13,18 @@ CREATE TABLE IF NOT EXISTS cash_shifts (
  closed_by BIGINT REFERENCES users(id),
  closed_at TIMESTAMPTZ,
  counted_amount NUMERIC(12,2),
+ counted_card_amount NUMERIC(12,2),
+ expected_cash_amount NUMERIC(12,2),
+ expected_card_amount NUMERIC(12,2),
+ variance_amount NUMERIC(12,2),
+ card_variance_amount NUMERIC(12,2),
  CHECK((closed_at IS NULL AND closed_by IS NULL AND counted_amount IS NULL) OR (closed_at IS NOT NULL AND closed_by IS NOT NULL AND counted_amount IS NOT NULL))
 );
+ALTER TABLE cash_shifts ADD COLUMN IF NOT EXISTS expected_cash_amount NUMERIC(12,2);
+ALTER TABLE cash_shifts ADD COLUMN IF NOT EXISTS counted_card_amount NUMERIC(12,2);
+ALTER TABLE cash_shifts ADD COLUMN IF NOT EXISTS expected_card_amount NUMERIC(12,2);
+ALTER TABLE cash_shifts ADD COLUMN IF NOT EXISTS variance_amount NUMERIC(12,2);
+ALTER TABLE cash_shifts ADD COLUMN IF NOT EXISTS card_variance_amount NUMERIC(12,2);
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift_per_register ON cash_shifts(register_id) WHERE closed_at IS NULL;
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS company_id BIGINT REFERENCES companies(id);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS branch_id BIGINT REFERENCES branches(id);
@@ -22,6 +32,20 @@ ALTER TABLE sales ADD COLUMN IF NOT EXISTS register_id BIGINT REFERENCES registe
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS shift_id BIGINT REFERENCES cash_shifts(id);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS idx_sales_branch_created ON sales(branch_id,created_at);
+CREATE TABLE IF NOT EXISTS sale_payments (
+ id BIGSERIAL PRIMARY KEY,
+ sale_id BIGINT NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+ method TEXT NOT NULL CHECK(method IN ('CASH','CARD')),
+ amount NUMERIC(12,2) NOT NULL CHECK(amount > 0),
+ tendered_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK(tendered_amount >= 0),
+ change_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK(change_amount >= 0),
+ receipt_reference TEXT NOT NULL DEFAULT '',
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS tendered_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK(tendered_amount >= 0);
+ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS change_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK(change_amount >= 0);
+UPDATE sale_payments SET tendered_amount=amount WHERE method='CASH' AND tendered_amount=0;
+CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
 INSERT INTO permissions(code,description) VALUES
  ('shifts.manage','Abrir y cerrar caja'),
  ('stock.manage','Ajustar existencias por sucursal') ON CONFLICT DO NOTHING;

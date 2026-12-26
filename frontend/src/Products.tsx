@@ -5,9 +5,9 @@ import './products.css';
 
 type Branch={id:number;name:string;companyId:number;companyName:string};
 type Unit={id:number;name:string;abbreviation:string;active:boolean};
-type Item={id:number;sku:string;name:string;category:string;unitId:number;itemType:string;purchasePrice:string;wholesalePrice:string;price:string;taxRate:string;active:boolean};
+type Item={id:number;sku:string;name:string;category:string;unitId:number;itemType:string;purchasePrice:string;wholesalePrice:string;price:string;taxRate:string;taxCategory:string;active:boolean};
 type InventoryItem=Item&{stock:string};
-const empty:Item={id:0,sku:'',name:'',category:'',unitId:0,itemType:'PRODUCT',purchasePrice:'0.00',wholesalePrice:'0.00',price:'0.00',taxRate:'',active:true};
+const empty:Item={id:0,sku:'',name:'',category:'',unitId:0,itemType:'PRODUCT',purchasePrice:'0.00',wholesalePrice:'0.00',price:'0.00',taxRate:'0',taxCategory:'EXEMPT',active:true};
 
 async function api(path:string,method='GET',body?:unknown){
  const response=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
@@ -70,11 +70,11 @@ export default function Products(){
     <div className="products-scroll"><table><thead><tr><th>Producto</th><th>Precios</th><th>Impuesto</th><th>Existencia</th><th>Disponible aquí</th><th>Acciones</th></tr></thead><tbody>
     {pageItems.map(item=>{const assigned=enabled.includes(item.id),quantity=inventory.find(row=>row.id===item.id)?.stock||'0';return <tr key={item.id}>
       <td><b>{item.name}</b><small>{item.sku}{units.find(unit=>unit.id===item.unitId)?' · '+(units.find(unit=>unit.id===item.unitId)?.abbreviation||units.find(unit=>unit.id===item.unitId)?.name):''}</small></td>
-      <td>Normal L {item.price}<small>Mayoreo L {item.wholesalePrice} · Compra L {item.purchasePrice}</small></td>
-      <td>{Number(item.taxRate)>0?`${item.taxRate}%`:'No aplica'}</td>
+      <td>Base normal L {item.price}<small>Mayoreo L {item.wholesalePrice} · Compra L {item.purchasePrice}</small></td>
+      <td>{item.taxCategory==='ZERO_RATE'?'Alícuota 0%':item.taxCategory==='TAXABLE_15'?'Gravado 15%':item.taxCategory==='TAXABLE_18'?'Gravado 18%':item.taxCategory==='TAXABLE_CUSTOM'?`Gravado ${item.taxRate}%`:'Exento'}</td>
       <td>{!stockTracking?'No controlada':item.itemType==='SERVICE'?'Servicio':assigned?quantity:'No asignado'}</td>
       <td><label className="products-inline"><input type="checkbox" checked={assigned} onChange={e=>act(()=>api(`catalog/branches/${branch}/items/${item.id}`,'PUT',{enabled:e.target.checked}),e.target.checked?'Producto habilitado':'Producto deshabilitado')}/> Disponible</label></td>
-        <td><button type="button" onClick={()=>{setForm({...item,taxRate:Number(item.taxRate)>0?item.taxRate:''});setStock(current=>({...current,[item.id]:''}));setAction('product')}}>Editar</button></td>
+        <td><button type="button" onClick={()=>{setForm({...item});setStock(current=>({...current,[item.id]:''}));setAction('product')}}>Editar</button></td>
      </tr>})}
       {!items.length&&<tr><td colSpan={6}>No hay productos en el catálogo.</td></tr>}
       {items.length>0&&!filteredItems.length&&<tr><td colSpan={6}>No hay productos que coincidan con “{query}”.</td></tr>}
@@ -94,8 +94,8 @@ export default function Products(){
         <label>Tipo<select value={form.itemType} onChange={e=>setForm(current=>({...current,itemType:e.target.value}))}><option value="PRODUCT">Producto</option><option value="SERVICE">Servicio</option></select></label>
         <label>Precio de compra<input type="number" min="0" step="0.01" required value={form.purchasePrice} onChange={e=>field('purchasePrice',e.target.value)}/></label>
         <label>Precio de mayoreo<input type="number" min="0" step="0.01" required value={form.wholesalePrice} onChange={e=>field('wholesalePrice',e.target.value)}/></label>
-        <label>Precio normal<input type="number" min="0" step="0.01" required value={form.price} onChange={e=>field('price',e.target.value)}/></label>
-        <label className="products-tax"><span><input type="checkbox" checked={form.taxRate!==''} onChange={e=>field('taxRate',e.target.checked?'0':'')}/> Aplicar impuesto</span>{form.taxRate!==''&&<input aria-label="Porcentaje de impuesto" type="number" min="0" max="100" step="0.01" value={form.taxRate} onChange={e=>field('taxRate',e.target.value)}/>}</label>
+        <label>Precio base normal (sin ISV)<input type="number" min="0" step="0.01" required value={form.price} onChange={e=>field('price',e.target.value)}/></label>
+        <label>Tratamiento de ISV<select value={form.taxCategory} onChange={e=>{const taxCategory=e.target.value;setForm(current=>({...current,taxCategory,taxRate:taxCategory==='TAXABLE_15'?'15':taxCategory==='TAXABLE_18'?'18':taxCategory==='TAXABLE_CUSTOM'?(Number(current.taxRate)>0?current.taxRate:'1'):'0'}))}}><option value="EXEMPT">Exento</option><option value="ZERO_RATE">Alícuota cero</option><option value="TAXABLE_15">Gravado 15%</option><option value="TAXABLE_18">Gravado 18%</option><option value="TAXABLE_CUSTOM">Gravado con tasa personalizada</option></select>{form.taxCategory==='TAXABLE_CUSTOM'&&<input aria-label="Tasa personalizada de ISV" type="number" min="0.01" max="100" step="0.01" value={form.taxRate} onChange={e=>field('taxRate',e.target.value)}/>}</label>
        </div>
       <div className="products-options"><label><input type="checkbox" checked={form.active} onChange={e=>field('active',e.target.checked)}/> Producto activo</label></div>
           {!form.id&&stockTracking&&form.itemType==='PRODUCT'&&<label className="products-initial-stock">Existencia inicial en {branches.find(item=>item.id===branch)?.name||'esta sucursal'}<input aria-label="Existencia inicial" type="number" min="0" step="0.001" required value={initialStock} onChange={event=>setInitialStock(event.target.value)}/></label>}

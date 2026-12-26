@@ -12,15 +12,28 @@ services:
       test: ["CMD-SHELL", "pg_isready -U pos -d pos"]
       interval: 5s
       retries: 10
+    ports:
+      - "127.0.0.1:5432:5432"
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    restart: unless-stopped
+    expose:
+      - "3000"
   api:
     build: ./backend
     environment:
       ADMIN_USER: ${ADMIN_USER:?Set ADMIN_USER in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      GOTENBERG_URL: http://gotenberg:3000
+      BACKUP_DIR: /var/lib/pos/backups
       DATABASE_URL: postgres://pos:${DB_PASSWORD:-change-me-local}@db:5432/pos?sslmode=disable
+    volumes:
+      - backupdata:/var/lib/pos/backups
     depends_on:
       db:
         condition: service_healthy
+      gotenberg:
+        condition: service_started
   web:
     build: ./frontend
     ports:
@@ -29,3 +42,4 @@ services:
       - api
 volumes:
   pgdata:
+  backupdata:

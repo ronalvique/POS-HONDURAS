@@ -89,7 +89,7 @@ La API protege todas las rutas `/api/admin/*` con el permiso `users.manage`. Los
 7. Cierra caja con el efectivo contado. No hay todavía cálculo de diferencia ni reporte de arqueo.
 
 ### Advertencias
-- **No apto para facturación real ni producción.** Sin CAI, ISV, medios de pago, notas de crédito, comprobantes ni integración SAR.
+- **No apto para facturación fiscal ni producción.** Calcula ISV y genera comprobantes PDF no fiscales, pero no valida CAI, correlativos autorizados, notas de crédito ni integración SAR.
 - Los importes del API siguen usando `float64` para cálculos, pendiente de reemplazar por decimales exactos.
 - El stock global de v0.4 permanece en `products.stock` como dato histórico, pero v0.5 utiliza `branch_stock` para ventas. No migres stock automáticamente sin conciliación.
 - Los ajustes manuales reemplazan cantidades; no generan historial de movimiento. Las transferencias sí registran entradas y salidas.
@@ -99,7 +99,9 @@ La API protege todas las rutas `/api/admin/*` con el permiso `users.manage`. Los
 
 ## v0.6: catálogo e inventario por sucursal
 - Nuevo menú **Inventario** para crear y editar productos, asignarlos a sucursales, activar o desactivar su disponibilidad y ajustar existencias.
-- Cada producto tiene precio de compra, mayoreo y normal; el impuesto es opcional.
+- Cada producto tiene precio de compra, mayoreo y precio base normal sin ISV. Su tratamiento de ISV puede ser exento, alícuota cero, gravado al 15% o 18%, o una tasa personalizada para conservar configuraciones anteriores.
+- Las ventas suman el ISV al precio base, guardan la tasa y categoría usadas por línea y muestran en el PDF los importes exentos, exonerados (no aplicados), gravados al 15% y 18%, alícuota cero y otras tasas. La exoneración permanece en cero hasta definir y capturar su documentación de respaldo.
+- Gotenberg genera los comprobantes PDF según el formato configurado: carta, rollo térmico de 58 mm u 80 mm.
 - En **Administración > Unidades de producto** se pueden crear, editar y activar unidades como Unidad, Caja, Fardo o Paquete; la unidad se selecciona al crear o editar un producto. La categoría se conserva como dato histórico, pero ya no se muestra en el formulario ni en el inventario.
 - Las existencias son independientes por sucursal. Las transferencias descuentan el origen, suman el destino y registran ambos movimientos en una sola transacción.
 - Los datos y precios del producto son compartidos por el catálogo; la asignación y las existencias son por sucursal.
@@ -107,3 +109,10 @@ La API protege todas las rutas `/api/admin/*` con el permiso `users.manage`. Los
 - En la primera aplicación de la migración, los productos existentes se habilitan para las sucursales existentes; las cantidades no se copian ni se alteran.
 
 Actualizar con `docker compose up -d --build`, conservando `.env` y el volumen de PostgreSQL. Haz un respaldo antes de actualizar.
+
+## Respaldos y restauración
+- En **Administración > Respaldos y restauración**, un usuario con permiso `users.manage` puede descargar un respaldo PostgreSQL en formato custom `.dump`.
+- Para restaurar, carga un `.dump` descargado desde el POS. El servidor valida el archivo, lo restaura en una base temporal y comprueba las tablas principales antes de reemplazar la base activa.
+- Antes del reemplazo se guarda automáticamente un respaldo de seguridad descargable desde el aviso de confirmación. Se conservan los 10 respaldos automáticos más recientes en el volumen Docker `backupdata`.
+- Restaurar reemplaza los datos actuales e invalida las sesiones. Usa únicamente respaldos de confianza y no elimines el volumen `backupdata` si necesitas conservar los respaldos de seguridad.
+- El tamaño máximo de archivo para restauración es 512 MB.

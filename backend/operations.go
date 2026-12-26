@@ -14,8 +14,52 @@ import (
 
 type salePaymentInput struct { Method string `json:"method"`; Amount float64 `json:"amount"`; TenderedAmount float64 `json:"tenderedAmount"`; ReceiptReference string `json:"receiptReference"` }
 type pointOfSaleSaleInput struct { BranchID int64 `json:"branchId"`; RegisterID int64 `json:"registerId"`; CustomerID *int64 `json:"customerId"`; TemporaryCustomerName string `json:"temporaryCustomerName"`; Items []Item `json:"items"`; Payments []salePaymentInput `json:"payments"` }
+type saleInvoiceItem struct { SKU string `json:"sku"`; Name string `json:"name"`; Unit string `json:"unit"`; Quantity float64 `json:"quantity"`; UnitPrice float64 `json:"unitPrice"`; TaxRate float64 `json:"taxRate"`; TaxCategory string `json:"taxCategory"`; BaseAmount float64 `json:"baseAmount"`; TaxAmount float64 `json:"taxAmount"`; Total float64 `json:"total"` }
+type saleInvoicePayment struct { Method string `json:"method"`; Amount float64 `json:"amount"`; TenderedAmount float64 `json:"tenderedAmount"`; ChangeAmount float64 `json:"changeAmount"`; ReceiptReference string `json:"receiptReference"` }
+type saleInvoice struct {
+ ID int64 `json:"id"`
+ CreatedAt time.Time `json:"createdAt"`
+ Total float64 `json:"total"`
+ PaperSize string `json:"paperSize"`
+ CompanyName string `json:"companyName"`
+ LegalName string `json:"legalName"`
+ CompanyTaxID string `json:"companyTaxId"`
+ CompanyAddress string `json:"companyAddress"`
+ CompanyPhone string `json:"companyPhone"`
+ BranchName string `json:"branchName"`
+ BranchAddress string `json:"branchAddress"`
+ BranchPhone string `json:"branchPhone"`
+ RegisterName string `json:"registerName"`
+ CashierName string `json:"cashierName"`
+ CustomerName string `json:"customerName"`
+ CustomerKind string `json:"customerKind"`
+ CustomerType string `json:"customerType"`
+ CustomerContact string `json:"customerContact"`
+ CustomerIdentity string `json:"customerIdentity"`
+ CustomerTaxID string `json:"customerTaxId"`
+ CAIEnabled bool `json:"caiEnabled"`
+ CAICode string `json:"caiCode"`
+ CAIExpirationDate string `json:"caiExpirationDate"`
+ CAIDocumentType string `json:"caiDocumentType"`
+ CAIEstablishment string `json:"caiEstablishment"`
+ CAIEmissionPoint string `json:"caiEmissionPoint"`
+ CAIRangeStart string `json:"caiRangeStart"`
+ CAIRangeEnd string `json:"caiRangeEnd"`
+ ExemptAmount float64 `json:"exemptAmount"`
+ ExoneratedAmount float64 `json:"exoneratedAmount"`
+ Taxable15Amount float64 `json:"taxable15Amount"`
+ Tax15Amount float64 `json:"tax15Amount"`
+ Taxable18Amount float64 `json:"taxable18Amount"`
+ Tax18Amount float64 `json:"tax18Amount"`
+ ZeroRatedAmount float64 `json:"zeroRatedAmount"`
+ CustomTaxableAmount float64 `json:"customTaxableAmount"`
+ CustomTaxAmount float64 `json:"customTaxAmount"`
+ TotalTax float64 `json:"totalTax"`
+ Items []saleInvoiceItem `json:"items"`
+ Payments []saleInvoicePayment `json:"payments"`
+}
 
-func operationalRoutes(mux *http.ServeMux,db *pgxpool.Pool,hub *Hub){
+func operationalRoutes(mux *http.ServeMux,db *pgxpool.Pool,hub *Hub,gotenbergURL string){
  // Every scoped request is checked on the server. ADMIN may use any active branch.
  allowed:=func(r *http.Request,branchID,registerID int64)(int64,bool){
   u:=r.Context().Value(userKey).(Identity)
@@ -23,6 +67,20 @@ func operationalRoutes(mux *http.ServeMux,db *pgxpool.Pool,hub *Hub){
   err:=db.QueryRow(r.Context(),`SELECT b.company_id, EXISTS(SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id=ur.role_id WHERE ur.user_id=$3 AND ro.code='ADMIN') OR EXISTS(SELECT 1 FROM user_branches ub WHERE ub.user_id=$3 AND ub.branch_id=b.id) FROM branches b JOIN companies c ON c.id=b.company_id WHERE b.id=$1 AND b.active AND c.active AND ($2::bigint=0 OR EXISTS(SELECT 1 FROM registers rg WHERE rg.id=$2 AND rg.branch_id=b.id AND rg.active))`,branchID,registerID,u.ID).Scan(&companyID,&ok)
   return companyID,err==nil&&ok
  }
+ mux.HandleFunc("GET /api/summary",authMiddleware(db,"",func(w http.ResponseWriter,r *http.Request){
+  actor:=r.Context().Value(userKey).(Identity);isAdmin:=false;canSeeCustomers:=false;canSeeProducts:=false;canSeeShifts:=false
+  for _,permission:=range actor.Permissions{switch permission{case "customers.manage":canSeeCustomers=true;case "products.read":canSeeProducts=true;case "shifts.manage":canSeeShifts=true}}
+  if err:=db.QueryRow(r.Context(),`SELECT EXISTS(SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id=ur.role_id WHERE ur.user_id=$1 AND ro.code='ADMIN')`,actor.ID).Scan(&isAdmin);err!=nil{respond(w,500,map[string]string{"error":"Error consultando permisos de sucursal"});return}
+  var todayCount,monthCount int64;var todayTotal,monthTotal float64
+  err:=db.QueryRow(r.Context(),`SELECT COUNT(*) FILTER(WHERE s.created_at>=date_trunc('day',now())),COALESCE(SUM(s.total) FILTER(WHERE s.created_at>=date_trunc('day',now())),0)::float8,COUNT(*) FILTER(WHERE s.created_at>=date_trunc('month',now())),COALESCE(SUM(s.total) FILTER(WHERE s.created_at>=date_trunc('month',now())),0)::float8 FROM sales s WHERE $2 OR EXISTS(SELECT 1 FROM user_branches ub WHERE ub.user_id=$1 AND ub.branch_id=s.branch_id)`,actor.ID,isAdmin).Scan(&todayCount,&todayTotal,&monthCount,&monthTotal)
+  if err!=nil{respond(w,500,map[string]string{"error":"Error consultando resumen de ventas"});return}
+  result:=map[string]any{"salesTodayCount":todayCount,"salesTodayTotal":todayTotal,"salesMonthCount":monthCount,"salesMonthTotal":monthTotal,"averageTicketToday":0.0}
+  if todayCount>0{result["averageTicketToday"]=todayTotal/float64(todayCount)}
+  if canSeeCustomers{var customers,wholesaleCustomers int64;if err=db.QueryRow(r.Context(),`SELECT COUNT(*) FILTER(WHERE active),COUNT(*) FILTER(WHERE active AND wholesale) FROM customers`).Scan(&customers,&wholesaleCustomers);err!=nil{respond(w,500,map[string]string{"error":"Error consultando resumen de clientes"});return};result["activeCustomers"]=customers;result["wholesaleCustomers"]=wholesaleCustomers}
+  if canSeeProducts{var products int64;if err=db.QueryRow(r.Context(),`SELECT COUNT(DISTINCT p.id) FROM products p JOIN branch_items bi ON bi.product_id=p.id AND bi.enabled JOIN branches b ON b.id=bi.branch_id AND b.active WHERE p.active AND ($1 OR EXISTS(SELECT 1 FROM user_branches ub WHERE ub.user_id=$2 AND ub.branch_id=b.id))`,isAdmin,actor.ID).Scan(&products);err!=nil{respond(w,500,map[string]string{"error":"Error consultando resumen de inventario"});return};result["activeProducts"]=products}
+  if canSeeShifts{var openShifts int64;if err=db.QueryRow(r.Context(),`SELECT COUNT(*) FROM cash_shifts cs JOIN registers rg ON rg.id=cs.register_id JOIN branches b ON b.id=rg.branch_id WHERE cs.closed_at IS NULL AND ($1 OR EXISTS(SELECT 1 FROM user_branches ub WHERE ub.user_id=$2 AND ub.branch_id=b.id))`,isAdmin,actor.ID).Scan(&openShifts);err!=nil{respond(w,500,map[string]string{"error":"Error consultando resumen de cajas"});return};result["openShifts"]=openShifts}
+  respond(w,200,result)
+ }))
  mux.HandleFunc("GET /api/pos/settings",authMiddleware(db,"sales.create",func(w http.ResponseWriter,r *http.Request){required,err:=customerRequired(r.Context(),db);if err!=nil{respond(w,500,map[string]string{"error":"Error consultando configuración de venta"});return};respond(w,200,map[string]bool{"requireCustomer":required})}))
  mux.HandleFunc("GET /api/pos/locations",authMiddleware(db,"products.read",func(w http.ResponseWriter,r *http.Request){
   u:=r.Context().Value(userKey).(Identity)
@@ -35,8 +93,8 @@ func operationalRoutes(mux *http.ServeMux,db *pgxpool.Pool,hub *Hub){
     query:=strings.TrimSpace(r.URL.Query().Get("q"));if len([]rune(query))<2{respond(w,200,map[string]any{"items":[]Product{},"hasMore":false,"stockTracking":tracking});return}
   offset,_:=strconv.Atoi(r.URL.Query().Get("offset"));if offset<0||offset>100000{respond(w,400,map[string]string{"error":"Desplazamiento inválido"});return}
   const pageSize=30
-  rows,err:=db.Query(r.Context(),`SELECT p.id,p.sku,p.name,COALESCE(NULLIF(pu.abbreviation,''),pu.name,''),p.price::float8,COALESCE(s.quantity,0)::float8 FROM products p JOIN branch_items bi ON bi.product_id=p.id AND bi.branch_id=$1 AND bi.enabled LEFT JOIN branch_stock s ON s.product_id=p.id AND s.branch_id=$1 LEFT JOIN product_units pu ON pu.id=p.unit_id WHERE p.active AND (NOT $3 OR p.item_type='PRODUCT') AND (strpos(lower(p.name),lower($2))>0 OR strpos(lower(p.sku),lower($2))>0) ORDER BY p.name,p.id LIMIT $4 OFFSET $5`,bid,query,tracking,pageSize,offset)
-  if err!=nil{respond(w,500,map[string]string{"error":"Error consultando inventario"});return};defer rows.Close();out:=[]Product{};for rows.Next(){var p Product;if rows.Scan(&p.ID,&p.SKU,&p.Name,&p.Unit,&p.Price,&p.Stock)!=nil{respond(w,500,map[string]string{"error":"Error leyendo inventario"});return};out=append(out,p)};respond(w,200,map[string]any{"items":out,"hasMore":len(out)==pageSize,"stockTracking":tracking})
+  rows,err:=db.Query(r.Context(),`SELECT p.id,p.sku,p.name,COALESCE(NULLIF(pu.abbreviation,''),pu.name,''),p.price::float8,p.wholesale_price::float8,p.tax_rate::float8,p.tax_category,COALESCE(s.quantity,0)::float8 FROM products p JOIN branch_items bi ON bi.product_id=p.id AND bi.branch_id=$1 AND bi.enabled LEFT JOIN branch_stock s ON s.product_id=p.id AND s.branch_id=$1 LEFT JOIN product_units pu ON pu.id=p.unit_id WHERE p.active AND (NOT $3 OR p.item_type='PRODUCT') AND (strpos(lower(p.name),lower($2))>0 OR strpos(lower(p.sku),lower($2))>0) ORDER BY p.name,p.id LIMIT $4 OFFSET $5`,bid,query,tracking,pageSize,offset)
+  if err!=nil{respond(w,500,map[string]string{"error":"Error consultando inventario"});return};defer rows.Close();out:=[]Product{};for rows.Next(){var p Product;if rows.Scan(&p.ID,&p.SKU,&p.Name,&p.Unit,&p.Price,&p.WholesalePrice,&p.TaxRate,&p.TaxCategory,&p.Stock)!=nil{respond(w,500,map[string]string{"error":"Error leyendo inventario"});return};out=append(out,p)};respond(w,200,map[string]any{"items":out,"hasMore":len(out)==pageSize,"stockTracking":tracking})
  }))
  mux.HandleFunc("PUT /api/pos/stock",authMiddleware(db,"",func(w http.ResponseWriter,r *http.Request){
   actor:=r.Context().Value(userKey).(Identity);canManageStock:=false;for _,permission:=range actor.Permissions{if permission=="stock.manage"||permission=="catalog.manage"{canManageStock=true;break}};if !canManageStock{respond(w,403,map[string]string{"error":"forbidden"});return}
@@ -57,14 +115,34 @@ func operationalRoutes(mux *http.ServeMux,db *pgxpool.Pool,hub *Hub){
   paymentCents:=int64(0);for _,payment:=range req.Payments{if (payment.Method!="CASH"&&payment.Method!="CARD")||payment.Amount<=0||payment.Amount>1e9||payment.TenderedAmount<0||payment.TenderedAmount>1e9||len(payment.ReceiptReference)>80{respond(w,400,map[string]string{"error":"Pago inválido"});return};amountCents:=int64(math.Round(payment.Amount*100));tenderedCents:=int64(math.Round(payment.TenderedAmount*100));if payment.Method=="CASH"&&tenderedCents<amountCents||payment.Method=="CARD"&&tenderedCents!=0{respond(w,400,map[string]string{"error":"El efectivo recibido debe cubrir el monto aplicado y la tarjeta no lleva efectivo"});return};paymentCents+=amountCents}
   tx,err:=db.Begin(r.Context());if err!=nil{respond(w,500,map[string]string{"error":"Error de base de datos"});return};defer tx.Rollback(r.Context())
   var stockTracking bool;if err=tx.QueryRow(r.Context(),`SELECT value FROM app_settings WHERE key='inventory_tracking' FOR SHARE`).Scan(&stockTracking);err!=nil{respond(w,500,map[string]string{"error":"Error consultando configuración"});return}
-  var requireCustomer bool;if err=tx.QueryRow(r.Context(),`SELECT value FROM app_settings WHERE key='require_customer' FOR SHARE`).Scan(&requireCustomer);err!=nil{respond(w,500,map[string]string{"error":"Error consultando configuración de clientes"});return};if requireCustomer&&req.CustomerID==nil&&req.TemporaryCustomerName==""{respond(w,400,map[string]string{"error":"Selecciona un cliente o ingresa un nombre temporal para continuar"});return};if req.CustomerID!=nil{var active bool;if err=tx.QueryRow(r.Context(),`SELECT active FROM customers WHERE id=$1 FOR SHARE`,*req.CustomerID).Scan(&active);err!=nil||!active{respond(w,400,map[string]string{"error":"El cliente seleccionado no está activo"});return}}
+  var requireCustomer bool;if err=tx.QueryRow(r.Context(),`SELECT value FROM app_settings WHERE key='require_customer' FOR SHARE`).Scan(&requireCustomer);err!=nil{respond(w,500,map[string]string{"error":"Error consultando configuración de clientes"});return};if requireCustomer&&req.CustomerID==nil&&req.TemporaryCustomerName==""{respond(w,400,map[string]string{"error":"Selecciona un cliente o ingresa un nombre temporal para continuar"});return};wholesaleCustomer:=false;if req.CustomerID!=nil{var active bool;if err=tx.QueryRow(r.Context(),`SELECT active,wholesale FROM customers WHERE id=$1 FOR SHARE`,*req.CustomerID).Scan(&active,&wholesaleCustomer);err!=nil||!active{respond(w,400,map[string]string{"error":"El cliente seleccionado no está activo"});return}}
   var shiftID int64;err=tx.QueryRow(r.Context(),"SELECT id FROM cash_shifts WHERE register_id=$1 AND closed_at IS NULL FOR UPDATE",req.RegisterID).Scan(&shiftID);if err!=nil{respond(w,409,map[string]string{"error":"Debe abrir la caja antes de vender"});return}
-  var total float64;prices:=make([]float64,len(req.Items));tracksStock:=make([]bool,len(req.Items));seen:=map[int64]bool{}
-  for i,it:=range req.Items{if it.Quantity<=0||it.Quantity>10000||seen[it.ProductID]{respond(w,400,map[string]string{"error":"Producto inválido o repetido"});return};seen[it.ProductID]=true;var itemType string;err=tx.QueryRow(r.Context(),`SELECT p.price::float8,p.item_type FROM products p JOIN branch_items bi ON bi.product_id=p.id AND bi.branch_id=$1 AND bi.enabled WHERE p.id=$2 AND p.active`,req.BranchID,it.ProductID).Scan(&prices[i],&itemType);if err!=nil{respond(w,409,map[string]string{"error":"Producto no disponible en esta sucursal"});return};tracksStock[i]=stockTracking&&itemType=="PRODUCT";if tracksStock[i]{var stock float64;err=tx.QueryRow(r.Context(),`SELECT quantity::float8 FROM branch_stock WHERE branch_id=$1 AND product_id=$2 FOR UPDATE`,req.BranchID,it.ProductID).Scan(&stock);if err!=nil||stock<float64(it.Quantity){respond(w,409,map[string]string{"error":"Inventario insuficiente en esta sucursal"});return}};total+=prices[i]*float64(it.Quantity)}
+  prices:=make([]float64,len(req.Items));taxRates:=make([]float64,len(req.Items));taxCategories:=make([]string,len(req.Items));tracksStock:=make([]bool,len(req.Items));seen:=map[int64]bool{};var totalCents int64
+  for i,it:=range req.Items{if it.Quantity<=0||it.Quantity>10000||seen[it.ProductID]{respond(w,400,map[string]string{"error":"Producto inválido o repetido"});return};seen[it.ProductID]=true;var itemType string;err=tx.QueryRow(r.Context(),`SELECT CASE WHEN $3 THEN p.wholesale_price ELSE p.price END::float8,p.item_type,p.tax_rate::float8,p.tax_category FROM products p JOIN branch_items bi ON bi.product_id=p.id AND bi.branch_id=$1 AND bi.enabled WHERE p.id=$2 AND p.active`,req.BranchID,it.ProductID,wholesaleCustomer).Scan(&prices[i],&itemType,&taxRates[i],&taxCategories[i]);if err!=nil{respond(w,409,map[string]string{"error":"Producto no disponible en esta sucursal"});return};if taxCategories[i]=="EXEMPT"||taxCategories[i]=="ZERO_RATE"{taxRates[i]=0};baseCents:=int64(math.Round(prices[i]*100))*it.Quantity;lineTaxCents:=int64(math.Round(float64(baseCents)*taxRates[i]/100));totalCents+=baseCents+lineTaxCents;tracksStock[i]=stockTracking&&itemType=="PRODUCT";if tracksStock[i]{var stock float64;err=tx.QueryRow(r.Context(),`SELECT quantity::float8 FROM branch_stock WHERE branch_id=$1 AND product_id=$2 FOR UPDATE`,req.BranchID,it.ProductID).Scan(&stock);if err!=nil||stock<float64(it.Quantity){respond(w,409,map[string]string{"error":"Inventario insuficiente en esta sucursal"});return}}}
+  total:=float64(totalCents)/100
   if paymentCents!=int64(math.Round(total*100)){respond(w,400,map[string]string{"error":"Los pagos deben sumar exactamente el total"});return};var id int64;u:=r.Context().Value(userKey).(Identity);err=tx.QueryRow(r.Context(),"INSERT INTO sales(total,company_id,branch_id,register_id,shift_id,user_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",fmt.Sprintf("%.2f",total),companyID,req.BranchID,req.RegisterID,shiftID,u.ID).Scan(&id);if err!=nil{respond(w,500,map[string]string{"error":"Error al guardar venta"});return}
   if req.CustomerID!=nil{_,err=tx.Exec(r.Context(),`UPDATE sales SET customer_id=$1 WHERE id=$2`,*req.CustomerID,id)}else if req.TemporaryCustomerName!=""{_,err=tx.Exec(r.Context(),`UPDATE sales SET temporary_customer_name=$1 WHERE id=$2`,req.TemporaryCustomerName,id)};if err!=nil{respond(w,500,map[string]string{"error":"Error al asociar cliente con la venta"});return}
   for _,payment:=range req.Payments{amount:=float64(math.Round(payment.Amount*100))/100;tendered:=float64(math.Round(payment.TenderedAmount*100))/100;change:=float64(0);if payment.Method=="CASH"{change=tendered-amount};if _,err=tx.Exec(r.Context(),"INSERT INTO sale_payments(sale_id,method,amount,tendered_amount,change_amount,receipt_reference) VALUES($1,$2,$3,$4,$5,$6)",id,payment.Method,fmt.Sprintf("%.2f",amount),fmt.Sprintf("%.2f",tendered),fmt.Sprintf("%.2f",change),strings.TrimSpace(payment.ReceiptReference));err!=nil{respond(w,500,map[string]string{"error":"Error al guardar pago"});return}}
-  for i,it:=range req.Items{_,err=tx.Exec(r.Context(),"INSERT INTO sale_items(sale_id,product_id,quantity,unit_price) VALUES($1,$2,$3,$4)",id,it.ProductID,it.Quantity,fmt.Sprintf("%.2f",prices[i]));if err==nil&&tracksStock[i]{_,err=tx.Exec(r.Context(),"UPDATE branch_stock SET quantity=quantity-$1 WHERE branch_id=$2 AND product_id=$3",it.Quantity,req.BranchID,it.ProductID)};if err!=nil{respond(w,500,map[string]string{"error":"Error al guardar venta"});return}}
+  for i,it:=range req.Items{_,err=tx.Exec(r.Context(),"INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,tax_rate,tax_category) VALUES($1,$2,$3,$4,$5,$6)",id,it.ProductID,it.Quantity,fmt.Sprintf("%.2f",prices[i]),fmt.Sprintf("%.2f",taxRates[i]),taxCategories[i]);if err==nil&&tracksStock[i]{_,err=tx.Exec(r.Context(),"UPDATE branch_stock SET quantity=quantity-$1 WHERE branch_id=$2 AND product_id=$3",it.Quantity,req.BranchID,it.ProductID)};if err!=nil{respond(w,500,map[string]string{"error":"Error al guardar venta"});return}}
   if err=tx.Commit(r.Context());err!=nil{respond(w,500,map[string]string{"error":"Error al confirmar venta"});return};audit(r.Context(),db,u.ID,"sales.create",fmt.Sprintf("sale=%d branch=%d register=%d",id,req.BranchID,req.RegisterID));hub.publish(fmt.Sprintf(`{"type":"sale","branchId":%d}`,req.BranchID));respond(w,201,map[string]any{"id":id,"total":total})
+ }))
+ mux.HandleFunc("GET /api/sales/{id}/invoice",authMiddleware(db,"sales.create",func(w http.ResponseWriter,r *http.Request){
+  id,err:=strconv.ParseInt(r.PathValue("id"),10,64);if err!=nil||id<=0{respond(w,400,map[string]string{"error":"Venta inválida"});return}
+  var branchID,registerID int64
+  if err=db.QueryRow(r.Context(),`SELECT branch_id,register_id FROM sales WHERE id=$1`,id).Scan(&branchID,&registerID);err!=nil{respond(w,404,map[string]string{"error":"Venta no encontrada"});return}
+  if _,ok:=allowed(r,branchID,registerID);!ok{respond(w,403,map[string]string{"error":"Sucursal no autorizada"});return}
+  invoice:=saleInvoice{Items:[]saleInvoiceItem{},Payments:[]saleInvoicePayment{}}
+  err=db.QueryRow(r.Context(),`SELECT s.id,s.created_at,s.total::float8,ps.invoice_paper_size,c.trade_name,c.legal_name,c.rtn,c.address,c.phone,b.name,b.address,b.phone,rg.name,u.username,COALESCE(NULLIF(cu.commercial_name,''),cu.name,NULLIF(s.temporary_customer_name,''),'Consumidor final'),COALESCE(cu.identity_number,''),COALESCE(cu.tax_id,''),CASE WHEN cu.id IS NOT NULL THEN 'REGISTERED' WHEN s.temporary_customer_name<>'' THEN 'TEMPORARY' ELSE 'FINAL' END,COALESCE(cu.type,''),COALESCE(cu.contact_name,''),COALESCE(bcs.cai_enabled,FALSE),COALESCE(bcs.cai_code,''),COALESCE(to_char(bcs.cai_expiration_date,'DD/MM/YYYY'),''),COALESCE(bcs.cai_document_type,''),COALESCE(bcs.cai_establishment,''),COALESCE(bcs.cai_emission_point,''),COALESCE(bcs.cai_range_start,''),COALESCE(bcs.cai_range_end,'') FROM sales s JOIN print_settings ps ON ps.singleton=TRUE JOIN companies c ON c.id=s.company_id JOIN branches b ON b.id=s.branch_id JOIN registers rg ON rg.id=s.register_id JOIN users u ON u.id=s.user_id LEFT JOIN customers cu ON cu.id=s.customer_id LEFT JOIN branch_cai_settings bcs ON bcs.branch_id=s.branch_id WHERE s.id=$1`,id).Scan(&invoice.ID,&invoice.CreatedAt,&invoice.Total,&invoice.PaperSize,&invoice.CompanyName,&invoice.LegalName,&invoice.CompanyTaxID,&invoice.CompanyAddress,&invoice.CompanyPhone,&invoice.BranchName,&invoice.BranchAddress,&invoice.BranchPhone,&invoice.RegisterName,&invoice.CashierName,&invoice.CustomerName,&invoice.CustomerIdentity,&invoice.CustomerTaxID,&invoice.CustomerKind,&invoice.CustomerType,&invoice.CustomerContact,&invoice.CAIEnabled,&invoice.CAICode,&invoice.CAIExpirationDate,&invoice.CAIDocumentType,&invoice.CAIEstablishment,&invoice.CAIEmissionPoint,&invoice.CAIRangeStart,&invoice.CAIRangeEnd)
+  if err!=nil{respond(w,500,map[string]string{"error":"No se pudo preparar el comprobante"});return}
+  rows,err:=db.Query(r.Context(),`SELECT p.sku,p.name,COALESCE(NULLIF(pu.abbreviation,''),NULLIF(pu.name,''),''),si.quantity::float8,si.unit_price::float8,si.tax_rate::float8,si.tax_category FROM sale_items si JOIN products p ON p.id=si.product_id LEFT JOIN product_units pu ON pu.id=p.unit_id WHERE si.sale_id=$1 ORDER BY p.name`,id)
+  if err!=nil{respond(w,500,map[string]string{"error":"No se pudieron cargar los productos del comprobante"});return}
+  for rows.Next(){var item saleInvoiceItem;if err=rows.Scan(&item.SKU,&item.Name,&item.Unit,&item.Quantity,&item.UnitPrice,&item.TaxRate,&item.TaxCategory);err!=nil{rows.Close();respond(w,500,map[string]string{"error":"No se pudieron leer los productos del comprobante"});return};baseCents:=int64(math.Round(item.Quantity*item.UnitPrice*100));taxCents:=int64(math.Round(float64(baseCents)*item.TaxRate/100));item.BaseAmount=float64(baseCents)/100;item.TaxAmount=float64(taxCents)/100;item.Total=item.BaseAmount+item.TaxAmount;invoice.TotalTax+=item.TaxAmount;switch item.TaxCategory{case "EXEMPT":invoice.ExemptAmount+=item.BaseAmount;case "ZERO_RATE":invoice.ZeroRatedAmount+=item.BaseAmount;case "TAXABLE_15":invoice.Taxable15Amount+=item.BaseAmount;invoice.Tax15Amount+=item.TaxAmount;case "TAXABLE_18":invoice.Taxable18Amount+=item.BaseAmount;invoice.Tax18Amount+=item.TaxAmount;case "TAXABLE_CUSTOM":invoice.CustomTaxableAmount+=item.BaseAmount;invoice.CustomTaxAmount+=item.TaxAmount};invoice.Items=append(invoice.Items,item)}
+  if err=rows.Err();err!=nil{rows.Close();respond(w,500,map[string]string{"error":"No se pudieron leer los productos del comprobante"});return};rows.Close()
+  payments,err:=db.Query(r.Context(),`SELECT method,amount::float8,tendered_amount::float8,change_amount::float8,receipt_reference FROM sale_payments WHERE sale_id=$1 ORDER BY id`,id)
+  if err!=nil{respond(w,500,map[string]string{"error":"No se pudieron cargar los pagos del comprobante"});return}
+  for payments.Next(){var item saleInvoicePayment;if err=payments.Scan(&item.Method,&item.Amount,&item.TenderedAmount,&item.ChangeAmount,&item.ReceiptReference);err!=nil{payments.Close();respond(w,500,map[string]string{"error":"No se pudieron leer los pagos del comprobante"});return};invoice.Payments=append(invoice.Payments,item)}
+  if err=payments.Err();err!=nil{payments.Close();respond(w,500,map[string]string{"error":"No se pudieron leer los pagos del comprobante"});return};payments.Close()
+  pdf,err:=renderInvoicePDF(r.Context(),gotenbergURL,invoice);if err!=nil{respond(w,502,map[string]string{"error":"No se pudo generar el PDF del comprobante"});return}
+  w.Header().Set("Content-Type","application/pdf");w.Header().Set("Content-Disposition",fmt.Sprintf("inline; filename=\"comprobante-venta-%d.pdf\"",invoice.ID));w.Header().Set("Cache-Control","no-store");w.WriteHeader(http.StatusOK);_,_=w.Write(pdf)
  }))
 }

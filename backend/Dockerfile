@@ -5,6 +5,7 @@ COPY . .
 RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -o /pos .
 FROM alpine:3.21
 WORKDIR /app
+RUN apk add --no-cache postgresql16-client
 COPY --from=build /pos /pos
 COPY --from=build /app/security.sql /app/security.sql
 COPY --from=build /app/organization.sql /app/organization.sql
